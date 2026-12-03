@@ -144,6 +144,18 @@ def _quark_target_config() -> Mxfp4Config:
     )
 
 
+def test_fused_bf16_mtp_banks_under_native_mxfp4_export():
+    excluded = [
+        *_quark_target_config().ignored_layers,
+        "mtp.fc_embedding",
+        "mtp.layers.0.self_attn.indexer.index_qk_proj",
+        "mtp.layers.0.mlp.experts",
+    ]
+    for ignore, all_bf16 in [(excluded, True), (excluded[:-1], False)]:
+        config = Mxfp4Config.from_config({"quant_method": "mxfp4", "ignore": ignore})
+        assert (qwen4_exp_nextn._draft_quant_config(config, "none") is None) == all_bf16
+
+
 def test_mxfp4_draft_config_quantizes_only_the_routed_experts():
     target = _quark_target_config()
     assert qwen4_exp_nextn._draft_quant_config(target, "none") is None

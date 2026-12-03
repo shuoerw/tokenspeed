@@ -18,9 +18,13 @@ from utils import (
 
 def _skip_unless_supported() -> None:
     platform = current_platform()
-    floor = {"amd": ArchVersion(9, 5), "nvidia": ArchVersion(8, 9)}.get(platform.vendor)
+    floor = {
+        "amd": ArchVersion(9, 5),
+        "nvidia": ArchVersion(8, 9),
+        "ppu": ArchVersion(8, 9),
+    }.get(platform.vendor)
     if floor is None or not platform.arch_version >= floor:
-        pytest.skip("Triton FP8 MoE requires gfx950+ or SM89+")
+        pytest.skip("requires a device registered for Triton block-FP8 MoE")
 
 
 def _block_fp8(

@@ -603,7 +603,7 @@ def triton_bf16_moe_routes(
         "activation": frozenset({"silu", "situ", "swiglu"}),
         "routing_mode": frozenset({"precomputed_topk"}),
         "supports_deferred_finalize": frozenset({False}),
-        "supports_ep": frozenset({False}),
+        "supports_ep": frozenset({False, True}),
         "supports_all_to_all_ep": frozenset({False}),
         "ispp_alignment": frozenset({32}),
         "internal_activation_dtype": frozenset({"input"}),
@@ -638,7 +638,7 @@ def triton_bf16_precomputed_moe_apply(
         router_logits: Unused because routing must be precomputed.
         topk_weights: Route weights `[tokens, top_k]`.
         topk_ids: Expert ids `[tokens, top_k]`. Out-of-range ids contribute zero.
-        num_tokens_global: Unused; distributed expert parallelism is unsupported.
+        num_tokens_global: Unused. Each rank computes its local expert contribution.
         max_num_tokens_per_gpu: Unused token-capacity hint.
         do_finalize: Must be true.
         enable_pdl: Unused launch hint.
@@ -660,6 +660,7 @@ def triton_bf16_precomputed_moe_apply(
         getattr(w, "activation_situ_linear_beta", None),
         plan.get("precision_policy", "default") == "bf16_route_accum_fp32",
         float(plan.get("output_scale", 1.0)),
+        expert_start=getattr(w, "ep_rank", 0) * w.w13_weight.shape[0],
     )
 
 
@@ -721,10 +722,11 @@ triton_bf16_routes_moe_apply._tokenspeed_warmup = _bf16_routes_moe_warmup  # typ
     name="triton_fp8_block_precomputed_moe_apply",
     solution="triton",
     capability=CapabilityRequirement(
-        vendors=frozenset({"amd", "nvidia"}),
+        vendors=frozenset({"amd", "nvidia", "ppu"}),
         vendor_min_arch_versions={
             "amd": ArchVersion(9, 5),
             "nvidia": ArchVersion(8, 9),
+            "ppu": ArchVersion(8, 9),
         },
     ),
     signatures=format_signatures("x", "dense", {torch.bfloat16}),

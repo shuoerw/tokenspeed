@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import torch
+from tokenspeed_kernel._optional import has_optional_package
 from tokenspeed_kernel.platform import current_platform, pdl_enabled
 from tokenspeed_kernel.profiling import ShapeCapture, kernel_scope
 from tokenspeed_kernel.registry import KernelRegistry, Priority
@@ -2423,6 +2424,9 @@ def moe_plan(
         "features": features,
         "supports_valid_token_mask": "valid_token_mask" in apply_spec.features,
         "weight_preprocessor": apply_spec.weight_preprocessor,
+        "prepare_communication": getattr(
+            kernel.impl, "_tokenspeed_prepare_communication", None
+        ),
         "prepare_input_buffers": getattr(
             kernel.impl, "_tokenspeed_prepare_input_buffers", None
         ),
@@ -2496,6 +2500,12 @@ def moe_process_weights(
         if not callable(preprocessor):
             raise RuntimeError(f"Weight preprocessor is not callable: {preprocessor!r}")
         result = preprocessor(plan=plan, w=w)
+    if prepare := plan.get("prepare_communication"):
+        initialize = functools.partial(prepare, plan, w)
+        if communication_initializer is None:
+            initialize()
+        else:
+            communication_initializer(initialize)
     if deepep_geometry is not None:
         # Keep the optional communication dependency out of non-DeepEP plans.
         from tokenspeed_kernel.ops.communication.deep_ep import prepare_deepep_buffer
@@ -2709,6 +2719,9 @@ import tokenspeed_kernel.ops.moe.cuda  # noqa: E402,F401
 import tokenspeed_kernel.ops.moe.cute_dsl  # noqa: E402,F401
 import tokenspeed_kernel.ops.moe.deep_ep  # noqa: E402,F401
 import tokenspeed_kernel.ops.moe.deep_gemm  # noqa: E402,F401
+
+if current_platform().vendor == "ppu" and has_optional_package("deep_gemm"):
+    import tokenspeed_kernel.ops.moe.ppu_mega_moe  # noqa: E402,F401
 import tokenspeed_kernel.ops.moe.flashinfer  # noqa: E402,F401
 import tokenspeed_kernel.ops.moe.flashinfer_cake  # noqa: E402,F401
 import tokenspeed_kernel.ops.moe.flashinfer_cutedsl  # noqa: E402,F401

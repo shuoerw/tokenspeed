@@ -371,6 +371,7 @@ class Mxfp4Config(QuantizationConfig):
         fp8_layer_patterns: list[str] | None = None,
         fp8_table_patterns: list[str] | None = None,
         fp8_block_layer_names: list[str] | None = None,
+        fp8_channelwise_layers: list[str] | None = None,
     ):
         super().__init__(ignored_layers=ignored_layers)
         self.is_checkpoint_mxfp4_serialized = is_checkpoint_mxfp4_serialized
@@ -384,9 +385,22 @@ class Mxfp4Config(QuantizationConfig):
         # FP8 with one per-tensor scale.
         self.fp8_layer_patterns = fp8_layer_patterns or []
         self.fp8_table_patterns = fp8_table_patterns or []
+        channelwise = set(_normalize_ignored_layer_patterns(fp8_channelwise_layers))
+        for name in tuple(channelwise):
+            parent, _, leaf = name.rpartition(".")
+            for fused, shards in (
+                ("qkv_proj", ("q_proj", "k_proj", "v_proj")),
+                ("gate_up_proj", ("gate_proj", "up_proj")),
+                ("in_proj_qkvz", ("in_proj_qkv", "in_proj_z")),
+            ):
+                if leaf == shards[0] and all(
+                    f"{parent}.{s}" in channelwise for s in shards
+                ):
+                    channelwise.add(f"{parent}.{fused}")
+        self.fp8_channelwise_layers = frozenset(channelwise)
         self.fp8_config: W8A8Fp8Config | None = (
             W8A8Fp8Config(is_checkpoint_fp8_serialized=True)
-            if self.fp8_layer_patterns
+            if self.fp8_layer_patterns or self.fp8_channelwise_layers
             else None
         )
         # Modules the checkpoint stores as block FP8 (128x128 FP32 weight
@@ -422,7 +436,9 @@ class Mxfp4Config(QuantizationConfig):
             "mxfp4" in quant_method or is_w4a8_fp8 or use_dynamic_mxfp4_activations
         )
 
-        raw_ignored = cls.get_from_keys_or(config, ["ignored_layers", "exclude"], None)
+        raw_ignored = cls.get_from_keys_or(
+            config, ["ignored_layers", "exclude", "ignore"], None
+        )
         is_amd_quark = _is_amd_quark_mxfp4_checkpoint(config)
         if is_amd_quark and raw_ignored:
             # Fused runtime modules made of excluded components.
@@ -439,6 +455,7 @@ class Mxfp4Config(QuantizationConfig):
             use_dynamic_mxfp4_activations=use_dynamic_mxfp4_activations,
             quant_method=quant_method,
             fp8_layer_patterns=fp8_layer_patterns,
+            fp8_channelwise_layers=config.get("fp8_channelwise_layers"),
             fp8_table_patterns=fp8_table_patterns,
             fp8_block_layer_names=fp8_block_layer_names,
         )
@@ -522,6 +539,8 @@ class Mxfp4Config(QuantizationConfig):
                 override, which only embedding tables support
                 (:meth:`stores_fp8_embedding`).
         """
+        if module_name in self.fp8_channelwise_layers:
+            return "w8a8"
         is_fp8_block = self._is_fp8_block_module(module_name)
         if not (is_fp8_block or self.fp8_layer_patterns or self.fp8_table_patterns):
             # No override can apply; skip the scan of the ignored layers,
@@ -563,6 +582,8 @@ class Mxfp4Config(QuantizationConfig):
 
     @classmethod
     def get_min_capability(cls) -> int:
+        if getattr(torch.version, "ppu", None):
+            return 89
         return 90
 
     @classmethod

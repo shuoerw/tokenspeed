@@ -75,12 +75,37 @@ from tokenspeed.runtime.utils import add_prefix
 _MTP_FC_EMBEDDING = "mtp.fc_embedding"
 
 
+def mtp_weights_all_excluded(ignored: Iterable[str]) -> bool:
+    """Whether the export excludes the entire draft's quantizable projections."""
+    excluded = set(ignored)
+    return all(
+        module in excluded
+        for module in (
+            "mtp.fc_embedding",
+            "mtp.fc_hidden",
+            "mtp.layers.0.mlp.experts",
+            "mtp.layers.0.mlp.shared_expert.gate_proj",
+            "mtp.layers.0.mlp.shared_expert.up_proj",
+            "mtp.layers.0.mlp.shared_expert.down_proj",
+            "mtp.layers.0.self_attn.q_proj",
+            "mtp.layers.0.self_attn.k_proj",
+            "mtp.layers.0.self_attn.v_proj",
+            "mtp.layers.0.self_attn.o_proj",
+            "mtp.layers.0.self_attn.indexer.index_qk_proj",
+        )
+    )
+
+
 def _resolve_mtp_quant_config(
     quant_config: QuantizationConfig | None,
 ) -> QuantizationConfig | None:
     if quant_config is None:
         return None
     if should_exclude_quant_module("mtp.layers.0", quant_config.exclude_modules):
+        return None
+    if isinstance(quant_config, Mxfp4Config) and mtp_weights_all_excluded(
+        quant_config.ignored_layers
+    ):
         return None
     if (
         not isinstance(quant_config, Mxfp4Config)

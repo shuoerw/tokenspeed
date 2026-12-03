@@ -309,12 +309,13 @@ def test_triton_bf16_moe_token_count():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a GPU")
 @pytest.mark.parametrize("ep_rank", [0, 1])
-def test_deferred_bf16_routes_keep_route_order(ep_rank: int) -> None:
+@pytest.mark.parametrize("deferred", [False, True])
+def test_ep_bf16_routes_keep_route_order(ep_rank: int, deferred: bool) -> None:
     plan = kernel_moe_plan(
         "unquant",
         input_dtype=torch.bfloat16,
         activation="silu",
-        requires_deferred_finalize=True,
+        requires_deferred_finalize=deferred,
         routing_mode="precomputed_topk",
         ep_size=2,
         ispp=64,
@@ -327,7 +328,12 @@ def test_deferred_bf16_routes_keep_route_order(ep_rank: int) -> None:
         features=frozenset(),
         solution="triton",
     )
-    assert plan["apply_kernel_name"] == "triton_bf16_routes_moe_apply"
+    expected_kernel = (
+        "triton_bf16_routes_moe_apply"
+        if deferred
+        else "triton_bf16_precomputed_moe_apply"
+    )
+    assert plan["apply_kernel_name"] == expected_kernel
     generator = torch.Generator(device="cuda").manual_seed(5)
     x = torch.randn(5, 128, device="cuda", dtype=torch.bfloat16, generator=generator)
     weights = torch.nn.Module()
@@ -338,6 +344,7 @@ def test_deferred_bf16_routes_keep_route_order(ep_rank: int) -> None:
         torch.randn(2, 128, 64, device="cuda", generator=generator).bfloat16() / 8
     )
     weights.ep_rank = ep_rank
+    weights.ep_size = 2
     weights.num_local_experts = 2
     # Four global experts; this rank owns two of them.
     topk_ids = torch.tensor(
@@ -345,11 +352,9 @@ def test_deferred_bf16_routes_keep_route_order(ep_rank: int) -> None:
     )
     topk_weights = torch.full((5, 2), 0.5, device="cuda")
 
-    routes, route_weights, route_map = kernel_moe_apply(
-        plan, x, weights, None, topk_weights, topk_ids, do_finalize=False
+    result = kernel_moe_apply(
+        plan, x, weights, None, topk_weights, topk_ids, do_finalize=not deferred
     )
-
-    assert route_weights is None and route_map is None
     expected = torch.zeros(5, 2, 128, device="cuda")
     for token, slot in torch.cartesian_prod(torch.arange(5), torch.arange(2)).tolist():
         local = int(topk_ids[token, slot]) - 2 * ep_rank
@@ -357,6 +362,12 @@ def test_deferred_bf16_routes_keep_route_order(ep_rank: int) -> None:
             gate, up = (x[token].float() @ weights.w13_weight[local].float().T).chunk(2)
             activated = (F.silu(gate) * up).bfloat16().float()
             expected[token, slot] = activated @ weights.w2_weight[local].float().T
+    if not deferred:
+        reference = (expected * topk_weights.unsqueeze(-1)).sum(dim=1)
+        torch.testing.assert_close(result.float(), reference, atol=2e-2, rtol=2e-2)
+        return
+    routes, route_weights, route_map = result
+    assert route_weights is None and route_map is None
     torch.testing.assert_close(
         routes.view(5, 2, 128).float(), expected, atol=2e-2, rtol=2e-2
     )

@@ -78,7 +78,7 @@ def _validate(
     topk_ids: torch.Tensor | None,
     do_finalize: bool,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    _validate_launch(w, topk_weights, topk_ids, do_finalize)
+    _validate_launch(w, topk_weights, topk_ids, do_finalize, allow_ep=True)
     if any(
         getattr(w, name, None) is not None
         for name in ("w13_weight_bias", "w2_weight_bias")
@@ -480,6 +480,7 @@ def _moe(
     situ_linear_beta: float | None,
     round_intermediates: bool,
     output_scale: float,
+    expert_start: int = 0,
 ) -> torch.Tensor:
     if x.shape[0] == 0:
         return torch.empty_like(x)
@@ -496,7 +497,7 @@ def _moe(
         activation,
         situ_beta,
         situ_linear_beta,
-        0,
+        expert_start,
         round_intermediates,
     )
     output = torch.empty_like(x)

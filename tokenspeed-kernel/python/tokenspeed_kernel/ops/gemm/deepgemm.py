@@ -138,11 +138,6 @@ def block_fp8_mm_split_k(
 
 
 if autotuner is not None:
-    # Tune exact input shapes so packed scale strides never have to be resized
-    # by a dynamic-M profile.
-    _TUNING = autotuner.TuningConfig(
-        use_cold_l2_cache=True, use_cuda_graph=True, cuda_graph_profile_replays=1
-    )
 
     class _SplitKRunner(autotuner.TunableRunner):
         def __init__(self, *, enable_pdl: bool, extras: tuple):
@@ -165,6 +160,10 @@ if autotuner is not None:
 
 def _warm_tactics(b: torch.Tensor, b_scale: torch.Tensor, key: _ShapeKey) -> None:
     device, n, k, enable_pdl, num_sms, tc_util = key
+    # Tune exact shapes only when this backend is selected for warmup.
+    tuning = autotuner.TuningConfig(
+        use_cold_l2_cache=True, use_cuda_graph=True, cuda_graph_profile_replays=1
+    )
     runner = _SplitKRunner(
         enable_pdl=enable_pdl,
         extras=(
@@ -187,7 +186,7 @@ def _warm_tactics(b: torch.Tensor, b_scale: torch.Tensor, key: _ShapeKey) -> Non
         padded = (rows + 3) // 4 * 4
         scales = storage[: words * padded].view(words, padded).t()[:rows]
         inputs = [a[:rows], b, scales, b_scale, out[:rows]]
-        _, tactic = tuner.choose_one(_TUNING_OP, [runner], _TUNING, inputs)
+        _, tactic = tuner.choose_one(_TUNING_OP, [runner], tuning, inputs)
         tactic = tactic if tactic in candidates else 1
         runner(inputs, tactic=tactic)
         tactics.append(tactic)

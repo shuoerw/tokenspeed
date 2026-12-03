@@ -309,6 +309,8 @@ class AutoBackend(CommBackend):
         """
         from tokenspeed_kernel.ops.communication.fabric import group_has_fabric
 
+        if current_platform().vendor == "ppu":
+            return False
         if not AutoBackend._group_spans_nodes(group):
             return True
         return group_has_fabric(group)

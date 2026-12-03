@@ -1921,7 +1921,7 @@ register_kernel(
     "qsa_block_scores",
     name="triton_qsa_block_scores",
     solution="triton",
-    capability=CapabilityRequirement(vendors=frozenset({"nvidia", "amd"})),
+    capability=CapabilityRequirement(vendors=frozenset({"nvidia", "amd", "ppu"})),
     signatures=frozenset(
         {
             format_signature(
@@ -1940,7 +1940,7 @@ register_kernel(
     "qsa_block_topk_stream",
     name="triton_qsa_block_topk_stream",
     solution="triton",
-    capability=CapabilityRequirement(vendors=frozenset({"nvidia", "amd"})),
+    capability=CapabilityRequirement(vendors=frozenset({"nvidia", "amd", "ppu"})),
     signatures=frozenset(
         {
             format_signature(
@@ -1959,7 +1959,7 @@ register_kernel(
     "qsa_block_topk_select",
     name="triton_qsa_block_topk_select",
     solution="triton",
-    capability=CapabilityRequirement(vendors=frozenset({"nvidia", "amd"})),
+    capability=CapabilityRequirement(vendors=frozenset({"nvidia", "amd", "ppu"})),
     signatures=frozenset({_FP32_SCORES}),
     priority=Priority.PORTABLE,
     features=frozenset({"logits"}),
@@ -2505,7 +2505,7 @@ register_kernel(
     "qsa_sparse_attention",
     name="triton_qsa_sparse_attention",
     solution="triton",
-    capability=CapabilityRequirement(vendors=frozenset({"nvidia", "amd"})),
+    capability=CapabilityRequirement(vendors=frozenset({"nvidia", "amd", "ppu"})),
     signatures=frozenset(
         {
             format_signature(
@@ -2784,7 +2784,7 @@ register_kernel(
     "qsa_bf16_kv_scratch",
     name="triton_qsa_bf16_kv_scratch",
     solution="triton",
-    capability=CapabilityRequirement(vendors=frozenset({"nvidia", "amd"})),
+    capability=CapabilityRequirement(vendors=frozenset({"nvidia", "amd", "ppu"})),
     signatures=frozenset(
         {
             format_signature(

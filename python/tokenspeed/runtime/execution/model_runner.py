@@ -25,6 +25,7 @@ from contextlib import ExitStack
 from typing import TYPE_CHECKING
 
 import torch
+from tokenspeed_kernel.platform import current_platform
 
 from tokenspeed.runtime.configs.numerics import require_verified_numerics
 from tokenspeed.runtime.distributed.process_group_manager import (
@@ -184,14 +185,30 @@ class ModelRunner:
             hf_config=model_config.hf_config,
         )
 
+        draft_backend = server_args.draft_moe_backend
+        if (
+            self.is_draft_worker
+            and draft_backend is None
+            and current_platform().vendor == "ppu"
+            and server_args.moe_backend in ("mega_moe", "deep_gemm_mega_moe")
+            and server_args.speculative_draft_moe_quantization == "none"
+            and "Qwen4ExpForCausalLMNextN" in model_config.hf_config.architectures
+        ):
+            from tokenspeed.runtime.models.qwen4_exp_nextn import (
+                mtp_weights_all_excluded,
+            )
+
+            quant = model_config._parse_quant_hf_config() or {}
+            if mtp_weights_all_excluded(quant.get("ignore", [])):
+                draft_backend = "triton"
         draft_moe_override = (
             self.is_draft_worker
-            and server_args.draft_moe_backend is not None
-            and server_args.draft_moe_backend != server_args.moe_backend
+            and draft_backend is not None
+            and draft_backend != server_args.moe_backend
         )
         if draft_moe_override:
             saved_moe_backend = server_args.moe_backend
-            server_args.moe_backend = server_args.draft_moe_backend
+            server_args.moe_backend = draft_backend
 
         # Auto-detect FP8 KV cache from checkpoint quant config (e.g. NVFP4 models
         # with kv_cache_quant_algo: "FP8" in hf_quant_config.json).

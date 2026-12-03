@@ -32,6 +32,7 @@ from functools import partial
 import torch
 
 _IS_NPU = hasattr(torch, "npu") and torch.npu.is_available()
+_IS_PPU = bool(getattr(torch.version, "ppu", None))
 
 if _IS_NPU:
     from tokenspeed_kernel_npu._triton import libdevice, proton, tl, triton
@@ -71,6 +72,20 @@ if _IS_NPU:
             return _UnavailableGluonKernel(fn, {})
 
     gluon = _UnavailableGluon()
+elif _IS_PPU:
+    # The PPU compiler is provided by the SDK's Triton distribution.
+    import triton
+    import triton.experimental.gluon.language as gl
+    from triton import language as tl
+    from triton.experimental import gluon
+    from triton.language.core import _aggregate as aggregate
+    from triton.language.extra import libdevice
+    from triton.tools.tensor_descriptor import TensorDescriptor
+
+    try:
+        import triton.profiler as proton
+    except ImportError:
+        proton = None
 else:
     import tokenspeed_triton as triton
     import tokenspeed_triton.experimental.gluon.language as gl
@@ -164,7 +179,7 @@ def redirect_triton_to_tokenspeed_triton():
     Outside the ``with`` block ``sys.modules`` is restored to its prior
     state, so unrelated code is unaffected.
     """
-    if _IS_NPU:
+    if _IS_NPU or _IS_PPU:
         yield
         return
 

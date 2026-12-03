@@ -55,6 +55,10 @@ Ascend platform detection enables timing by default for `torch.npu.Event()`.
 Explicit `enable_timing` arguments and the other event options retain their
 original behavior.
 
+T-Head PPU builds of PyTorch expose devices through `torch.cuda`.
+`current_platform().vendor` reports `"ppu"` on these builds. Portable kernels
+registered for this vendor compile with the Triton package from the PPU SDK.
+
 ## Design goals
 
 TokenSpeed-kernel is designed with these functionality goals in mind:

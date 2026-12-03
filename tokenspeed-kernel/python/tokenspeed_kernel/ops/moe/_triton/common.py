@@ -216,10 +216,12 @@ def _validate_launch(
     topk_weights: torch.Tensor | None,
     topk_ids: torch.Tensor | None,
     do_finalize: bool,
+    *,
+    allow_ep: bool = False,
 ) -> None:
     if not do_finalize:
         raise ValueError("Triton MoE does not support deferred finalization")
-    if int(getattr(w, "ep_size", 1)) != 1:
+    if not allow_ep and int(getattr(w, "ep_size", 1)) != 1:
         raise ValueError("Triton MoE does not support expert parallelism")
     if topk_weights is None or topk_ids is None:
         raise ValueError("Triton MoE requires precomputed topk weights and ids")

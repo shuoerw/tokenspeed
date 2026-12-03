@@ -469,7 +469,7 @@ def _block_tokens(num_tokens: int, block: int) -> int:
     name="triton_gqa_prologue",
     solution="triton",
     features=frozenset({"materialized_qk_norm"}),
-    capability=CapabilityRequirement(vendors=frozenset({"amd", "nvidia"})),
+    capability=CapabilityRequirement(vendors=frozenset({"amd", "nvidia", "ppu"})),
     signatures=format_signatures(("q",), "dense", {torch.float16, torch.bfloat16}),
     priority=Priority.PERFORMANT,
     traits={

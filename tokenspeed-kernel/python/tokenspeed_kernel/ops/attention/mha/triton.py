@@ -40,7 +40,9 @@ from tokenspeed_kernel.platform import (
 from tokenspeed_kernel.registry import Priority, register_kernel
 from tokenspeed_kernel.signature import format_signatures
 
-_PORTABLE_CAPABILITY = CapabilityRequirement(vendors=frozenset({"nvidia", "amd"}))
+_PORTABLE_CAPABILITY = CapabilityRequirement(
+    vendors=frozenset({"nvidia", "amd", "ppu"})
+)
 _PORTABLE_DTYPES = {torch.float16, torch.bfloat16}
 
 

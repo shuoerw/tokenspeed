@@ -56,6 +56,7 @@ def _load_adapter(*, is_npu):
                     setattr(
                         modules[".".join(parts[: depth - 1])], parts[depth - 1], module
                     )
+    modules["torch"].version = SimpleNamespace()
     modules["torch"].npu = SimpleNamespace(is_available=lambda: is_npu)
     if is_npu:
         provider = modules["tokenspeed_kernel_npu._triton"]
@@ -72,6 +73,21 @@ def _load_adapter(*, is_npu):
 
 
 class TestGluonAdapter:
+    def test_ppu_uses_sdk_triton_for_third_party_imports(self):
+        import torch
+
+        if not getattr(torch.version, "ppu", None):
+            pytest.skip("requires the PPU SDK")
+        from tokenspeed_kernel import _triton
+        from tokenspeed_kernel.platform import current_platform
+
+        with _triton.redirect_triton_to_tokenspeed_triton():
+            import triton
+
+            assert triton is _triton.triton
+        assert current_platform().vendor == "ppu"
+        assert not current_platform().is_nvidia
+
     @pytest.mark.parametrize(
         ("source_file", "function_name"),
         [

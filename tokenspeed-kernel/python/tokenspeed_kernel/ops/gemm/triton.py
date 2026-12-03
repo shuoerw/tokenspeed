@@ -257,8 +257,9 @@ _FP8_SCALED_FORMAT_SIGNATURES = format_signatures(
     name="triton_mm_fp8_scaled",
     solution="triton",
     capability=CapabilityRequirement(
-        vendors=frozenset({"nvidia", "amd"}),
+        vendors=frozenset({"nvidia", "amd", "ppu"}),
         vendor_min_arch_versions={
+            "ppu": ArchVersion(8, 9),
             "nvidia": ArchVersion(10, 0),
             "amd": ArchVersion(9, 5),
         },

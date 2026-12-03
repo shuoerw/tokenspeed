@@ -142,7 +142,7 @@ class InterconnectInfo:
 class PlatformInfo:
     """Complete description of a compute platform."""
 
-    vendor: str  # "nvidia", "amd", "ascend"
+    vendor: str  # "nvidia", "amd", "ascend", "ppu"
     arch_version: ArchVersion
     device_name: str
     device_count: int
@@ -499,6 +499,8 @@ def _detect_platform() -> PlatformInfo:
     if torch.cuda.is_available():
         if hasattr(torch.version, "hip") and torch.version.hip:
             return _detect_rocm_platform()
+        if getattr(torch.version, "ppu", None):
+            return _detect_ppu_platform()
         return _detect_cuda_platform()
 
     if _npu_is_available():
@@ -506,6 +508,22 @@ def _detect_platform() -> PlatformInfo:
 
     raise RuntimeError(
         "tokenspeed-kernel requires an NVIDIA CUDA, AMD ROCm, or Ascend NPU device."
+    )
+
+
+def _detect_ppu_platform() -> PlatformInfo:
+    """The PPU SDK exposes its devices through the torch.cuda interface."""
+    props = torch.cuda.get_device_properties(torch.cuda.current_device())
+    return PlatformInfo(
+        vendor="ppu",
+        arch_version=ArchVersion(props.major, props.minor),
+        device_name=props.name,
+        device_count=torch.cuda.device_count(),
+        total_memory=props.total_memory,
+        memory_bandwidth=_estimate_bandwidth(props),
+        sm_count=props.multi_processor_count,
+        max_threads_per_sm=getattr(props, "max_threads_per_multi_processor", 0),
+        max_shared_memory_per_sm=getattr(props, "max_shared_memory_per_block", 0),
     )
 
 

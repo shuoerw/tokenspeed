@@ -2019,7 +2019,7 @@ def _normalized_dot_gate_kernel(
     name="triton_normalized_dot_gate",
     solution="triton",
     signatures=[format_signature(residual=dense_tensor_format(torch.bfloat16))],
-    capability=CapabilityRequirement(vendors=frozenset({"nvidia", "amd"})),
+    capability=CapabilityRequirement(vendors=frozenset({"nvidia", "amd", "ppu"})),
     priority=Priority.PORTABLE,
 )
 def normalized_dot_gate(residual, key_value, query_weight, key_weight, mask, eps):

@@ -23,6 +23,30 @@ from tokenspeed.runtime.layers.quantization.mxfp4 import (
 from tokenspeed.runtime.layers.quantization.utils import should_ignore_quant_layer
 
 
+def test_flash_next_channelwise_layers_and_ignore():
+    prefix = "model.language_model.layers.0"
+    config = Mxfp4Config.from_config(
+        {
+            "quant_method": "mxfp4",
+            "fp8_channelwise_layers": [
+                f"{prefix}.linear_attn.in_proj_qkv",
+                f"{prefix}.linear_attn.in_proj_z",
+                f"{prefix}.mlp.shared_expert.gate_proj",
+            ],
+            "ignore": [f"{prefix}.mlp.gate"],
+        }
+    )
+    assert (
+        config.fp8_override_route("model.layers.0.linear_attn.in_proj_qkvz") == "w8a8"
+    )
+    assert (
+        config.fp8_override_route("model.layers.0.mlp.shared_expert.gate_up_proj")
+        is None
+    )
+    assert config.fp8_override_route("model.layers.0.mlp.experts.0.down_proj") is None
+    assert should_ignore_quant_layer("model.layers.0.mlp.gate", config.ignored_layers)
+
+
 def _fp4_e8m0_per_group(*, is_dynamic: bool) -> dict:
     return {
         "dtype": "fp4",
