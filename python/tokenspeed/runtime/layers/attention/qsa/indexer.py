@@ -43,9 +43,9 @@ from tokenspeed.runtime.layers.attention.backends.specific.qwen4_exp import (
     qwen4_exp_backend,
 )
 from tokenspeed.runtime.layers.attention.kv_cache.qwen4_exp import (
-    QWEN4_EXP_QSA_COMPRESSED_ROWS_PER_PAGE,
     QWEN4_EXP_QSA_RECENT_ROWS_PER_PAGE,
     qsa_compressed_field,
+    qsa_compressed_rows_per_page,
     qsa_raw_key_field,
     qsa_rope_position_field,
 )
@@ -53,11 +53,12 @@ from tokenspeed.runtime.layers.attention.qsa.metadata import (
     QSASelection,
     qsa_forward_layout,
 )
+from tokenspeed.runtime.layers.attention.query_partition import InterleavedQueryPlan
 from tokenspeed.runtime.layers.layernorm import GemmaRMSNorm
 from tokenspeed.runtime.layers.linear import ReplicatedLinear
 from tokenspeed.runtime.layers.quantization.base_config import QuantizationConfig
 from tokenspeed.runtime.utils import add_prefix
-from tokenspeed.runtime.utils.env import envs
+from tokenspeed.runtime.utils.env import envs, global_server_args_dict
 
 _DRAFT_INVALID_POSITION = torch.iinfo(torch.int64).min
 
@@ -98,7 +99,10 @@ class QSAIndexer(nn.Module):
         self.token_topk = int(config.indexer_budget)
         self.compress_ratio = int(config.indexer_compress_ratio)
         self.compressed_token_page_size = (
-            QWEN4_EXP_QSA_COMPRESSED_ROWS_PER_PAGE * self.compress_ratio
+            qsa_compressed_rows_per_page(
+                self.compress_ratio, global_server_args_dict["qwen4_exp_interleaved_cp"]
+            )
+            * self.compress_ratio
         )
         self.recent_page_size = QWEN4_EXP_QSA_RECENT_ROWS_PER_PAGE
         self.block_topk = self.token_topk // self.compress_ratio
@@ -469,6 +473,8 @@ class QSAIndexer(nn.Module):
         token_k: torch.Tensor,
         positions: torch.Tensor,
         ctx: ForwardContext,
+        *,
+        row_shard: InterleavedQueryPlan | None = None,
     ) -> torch.Tensor:
         """Write index keys and select slots from already projected rows.
 
@@ -562,6 +568,11 @@ class QSAIndexer(nn.Module):
             return shared_topk[:num_rows]
         if q is None:
             raise RuntimeError("QSA fused query preparation did not return queries")
+        if row_shard is not None:
+            q = row_shard.shard(q)
+            logical = row_shard.shard(logical)
+            requests = row_shard.shard(requests)
+            complete_blocks = row_shard.shard(complete_blocks)
         selection = self._select(
             q,
             logical,
@@ -571,7 +582,9 @@ class QSAIndexer(nn.Module):
             compressed,
             full_page_size=layout.full_kernel_page_size,
             complete_blocks=complete_blocks,
-            queries_per_request=layout.queries_per_request,
+            queries_per_request=(
+                layout.queries_per_request if row_shard is None else None
+            ),
         )
         ctx.attn_backend.sparse_topk.qsa_selection = selection
         selected_slots = selection.selected_slots

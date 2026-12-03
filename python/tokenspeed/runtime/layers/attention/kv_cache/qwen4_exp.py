@@ -31,6 +31,18 @@ QWEN4_EXP_QSA_CACHE_GROUP = "qwen4_exp_qsa"
 QWEN4_EXP_QSA_RECENT_CACHE_GROUP = "qwen4_exp_qsa_recent"
 QWEN4_EXP_QSA_COMPRESSED_ROWS_PER_PAGE = 64
 QWEN4_EXP_QSA_RECENT_ROWS_PER_PAGE = 64
+QWEN4_EXP_CP_PAGE_TOKENS = 64
+
+
+def qsa_compressed_rows_per_page(compress_ratio: int, interleaved_cp: bool) -> int:
+    """Cover one 64-token cache page with complete compressed index rows under CP."""
+    if not interleaved_cp:
+        return QWEN4_EXP_QSA_COMPRESSED_ROWS_PER_PAGE
+    if compress_ratio < 1 or QWEN4_EXP_CP_PAGE_TOKENS % compress_ratio:
+        raise ValueError(
+            f"QSA compression ratio {compress_ratio} must divide the CP page size"
+        )
+    return QWEN4_EXP_CP_PAGE_TOKENS // compress_ratio
 
 
 def qwen4_exp_ple_context_field(layer_id: int) -> str:
@@ -64,12 +76,14 @@ def qsa_rope_position_field(layer_id: int) -> str:
 
 
 __all__ = [
+    "QWEN4_EXP_CP_PAGE_TOKENS",
     "QWEN4_EXP_PLE_CACHE_GROUP",
     "QWEN4_EXP_QSA_CACHE_GROUP",
     "QWEN4_EXP_QSA_COMPRESSED_ROWS_PER_PAGE",
     "QWEN4_EXP_QSA_RECENT_CACHE_GROUP",
     "QWEN4_EXP_QSA_RECENT_ROWS_PER_PAGE",
     "qsa_compressed_field",
+    "qsa_compressed_rows_per_page",
     "qsa_raw_key_field",
     "qsa_rope_position_field",
     "qwen4_exp_ple_context_field",

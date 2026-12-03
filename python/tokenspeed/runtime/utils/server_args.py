@@ -782,6 +782,7 @@ class ServerArgs:
     enable_ple_hot_cache: bool = False
     # Pack Qwen4-Exp target and draft cache fields into one physical plane.
     qwen4_exp_flat_kv: bool = True
+    qwen4_exp_interleaved_cp: bool = False
     sampling_backend: str | None = None
     # Random stream of the non-greedy rows of the FlashInfer sampling backends:
     # "batch" keys flashinfer's Philox stream by the batch row, so a request's
@@ -3799,6 +3800,26 @@ class ServerArgs:
     def validate(self):
         # Disaggregation resolution can disable caching (the encode role).
         self.validate_prefix_cache_eviction()
+        if self.qwen4_exp_interleaved_cp:
+            m = self.mapping
+            if not (
+                m.attn.tp_size == m.moe.ep_size == m.world_size > 1
+                and m.dense.tp_size == 1
+                and self.moe_backend == "mega_moe"
+            ):
+                raise ValueError(
+                    "Qwen interleaved CP requires attention TP = expert EP = world size, dense TP1 and MegaMoE"
+                )
+            if (
+                self.speculative_algorithm
+                or self.decode_monokernel
+                or not self.enforce_eager
+                or m.attn.has_qcp
+                or self.pipeline_parallel_size != 1
+            ):
+                raise ValueError(
+                    "Qwen interleaved CP serves eager, non-speculative forwards in one pipeline stage"
+                )
         self.validate_engram_group()
         self.validate_decode_extra_slots()
         if (
@@ -5300,6 +5321,11 @@ class ServerArgs:
             "Requires PLE offloading and a supported table format and CUDA kernel. "
             "Small lookups and CUDA graphs use regular host gather. "
             "TOKENSPEED_PLE_HOST_CACHE_SLOTS must be a power of two greater than one.",
+        )
+        parser.add_argument(
+            "--qwen4-exp-interleaved-cp",
+            action="store_true",
+            help="Interleave Qwen4-Exp token rows across the attention TP and expert EP group.",
         )
         parser.add_argument(
             "--qwen4-exp-flat-kv",

@@ -25,7 +25,10 @@ from dataclasses import dataclass
 import torch
 
 from tokenspeed.runtime.distributed.comm_backend import Group
-from tokenspeed.runtime.distributed.comm_ops import all_gather_single
+from tokenspeed.runtime.distributed.comm_ops import (
+    all_gather_single,
+    token_reduce_scatter,
+)
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,62 @@ class InterleavedQueryPlan:
     @property
     def local_rows(self) -> int:
         return max(0, (self.total_rows - self.rank + self.size - 1) // self.size)
+
+    @property
+    def padded_rows(self) -> int:
+        return (self.total_rows + self.size - 1) // self.size
+
+    def shard(self, tensor: torch.Tensor) -> torch.Tensor:
+        """Keep rank::size rows, padding one absent tail with the last valid row."""
+        if tensor.shape[0] != self.total_rows:
+            raise ValueError(
+                f"Expected {self.total_rows} global rows, got {tensor.shape[0]}"
+            )
+        local = tensor[self.local_slice]
+        if self.local_rows < self.padded_rows:
+            local = torch.cat((local, tensor[-1:]), dim=0)
+        return local.contiguous()
+
+    def gather(self, local: torch.Tensor, group: Group) -> torch.Tensor:
+        """Gather equally padded shards in token order and trim the tail."""
+        if len(group) != self.size or local.shape[0] != self.padded_rows:
+            raise ValueError(
+                "Interleaved gather group or row count does not match the plan"
+            )
+        if not self.total_rows or self.size == 1:
+            return local
+        trailing = local.shape[1:]
+        gathered = local.new_empty((self.size * self.padded_rows, *trailing))
+        all_gather_single(gathered, local.contiguous(), group, backend=None)
+        return (
+            gathered.view(self.size, self.padded_rows, *trailing)
+            .transpose(0, 1)
+            .reshape(-1, *trailing)[: self.total_rows]
+            .contiguous()
+        )
+
+    def reduce_scatter(self, partial: torch.Tensor, group: Group) -> torch.Tensor:
+        """Sum head-sharded GDN outputs and restore interleaved token ownership."""
+        if (
+            len(group) != self.size
+            or partial.ndim != 2
+            or partial.shape[0] != self.total_rows
+        ):
+            raise ValueError(
+                "Interleaved reduce-scatter requires one partial row per global token"
+            )
+        if not self.total_rows or self.size == 1:
+            return partial
+        padding = self.padded_rows * self.size - self.total_rows
+        if padding:
+            partial = torch.cat((partial, partial[-1:].expand(padding, -1)))
+        packed = (
+            partial.reshape(self.padded_rows, self.size, -1)
+            .transpose(0, 1)
+            .reshape_as(partial)
+            .contiguous()
+        )
+        return token_reduce_scatter(packed, group, [self.padded_rows] * self.size)
 
     def local_bounds(self, start: int, stop: int) -> tuple[int, int]:
         """Map a global request span to its contiguous local query interval."""

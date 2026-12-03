@@ -964,12 +964,16 @@ class Qwen3_5AttentionDecoderLayer(Qwen3_5DecoderLayer):
         layer_id: int,
         quant_config: QuantizationConfig | None,
         prefix: str,
+        *,
+        replicate_heads: bool = False,
     ) -> None:
         """Build the attention projections, RoPE and paged attention on the layer."""
         self.hidden_size = config.hidden_size
-        self.attn_tp_rank = mapping.attn.tp_rank
-        self.attn_tp_size = mapping.attn.tp_size
-        self.attn_tp_group = mapping.attn.tp_group
+        self.attn_tp_rank = 0 if replicate_heads else mapping.attn.tp_rank
+        self.attn_tp_size = 1 if replicate_heads else mapping.attn.tp_size
+        self.attn_tp_group = (
+            (mapping.rank,) if replicate_heads else mapping.attn.tp_group
+        )
         self.total_num_heads = config.num_attention_heads
         self.total_num_kv_heads = config.num_key_value_heads
         validate_attention_partition(

@@ -1181,3 +1181,7 @@ DWDP supports local Device and Host L2 caches and auto/safetensors checkpoint
 loading. Memory-saver sleep/wake is unsupported. Shared L3 cache control and
 online expert rebalancing are currently unsupported: L3 flushes coordinate
 across DP ranks, and rebalancing changes immutable expert ownership.
+
+### Qwen3.8-Flash interleaved prefill on PPU
+
+A four-PPU Qwen4-Exp prefill server can split each prompt across the four expert ranks. Pass `--qwen4-exp-interleaved-cp --tensor-parallel-size 4 --expert-parallel-size 4 --dense-tp-size 1 --moe-backend mega_moe --enforce-eager`. Attention DP is one. Rank `r` owns packed token rows `r, r+4, ...`. Each QSA layer scores its local queries against the full chronological KV cache. GDN gathers the sequence, scans its rank's heads, and reduce-scatters the output into interleaved token order. PLE reads the full sequence for its short convolution. Experts process local token rows through MegaMoE. This configuration serves non-speculative prefill and ordinary decode. With `--kv-cache-dtype fp8_e4m3`, the 64-token pages store FP8 KV and compressed index keys. Pending index keys stay BF16.

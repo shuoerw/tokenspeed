@@ -98,7 +98,11 @@ class MHAConfig(SoftmaxAttnConfig):
             num_attention_heads=model_config.num_attention_heads,
             num_kv_heads=model_config.num_key_value_heads,
             head_dim=model_config.head_dim,
-            attn_tp_size=server_args.attn_tp_size or server_args.mapping.attn.tp_size,
+            attn_tp_size=(
+                1
+                if server_args.qwen4_exp_interleaved_cp
+                else (server_args.attn_tp_size or server_args.mapping.attn.tp_size)
+            ),
             cache_layer_types=cache_layer_types,
             sliding_window_tokens=sliding_window_tokens,
             skip_softmax_threshold=server_args.skip_softmax_threshold,

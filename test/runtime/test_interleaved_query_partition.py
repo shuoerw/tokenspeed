@@ -93,5 +93,53 @@ def test_gather_restores_rows_and_lengths_including_empty_ranks(
         assert len(calls) == int(total > 0)
 
 
+@pytest.mark.parametrize("total", [0, 1, 3, 4, 5, 19, 32769])
+def test_interleaved_forward_shards_restore_global_order(total):
+    values = torch.arange(total * 2).reshape(total, 2)
+    shards = [InterleavedQueryPlan(total, rank, 4).shard(values) for rank in range(4)]
+    assert {chunk.shape[0] for chunk in shards} == {(total + 3) // 4}
+    for rank, shard in enumerate(shards):
+        actual = values[rank::4]
+        torch.testing.assert_close(shard[: len(actual)], actual)
+        if len(shard) > len(actual):
+            torch.testing.assert_close(shard[-1], values[-1])
+    restored = torch.stack(shards, dim=1).reshape(-1, 2)[:total]
+    torch.testing.assert_close(restored, values)
+
+
+def test_interleaved_single_rank_preserves_head_partials():
+    plan = InterleavedQueryPlan(total_rows=5, rank=0, size=1)
+    values = torch.arange(15).reshape(5, 3)
+    torch.testing.assert_close(plan.gather(plan.shard(values), (0,)), values)
+    torch.testing.assert_close(plan.reduce_scatter(values, (0,)), values)
+
+
+@pytest.mark.parametrize("total", [1, 3, 4, 9, 16])
+def test_interleaved_collectives_preserve_chronology_and_sum_heads(total, monkeypatch):
+    group = tuple(range(4))
+    values = torch.arange(total * 6).reshape(total, 2, 3)
+    partials = [values.reshape(total, 6) + peer for peer in group]
+    plans = [InterleavedQueryPlan(total, rank, len(group)) for rank in group]
+    for rank, plan in enumerate(plans):
+
+        def gather(output, local, group, backend):
+            torch.testing.assert_close(local, plan.shard(values))
+            output.copy_(torch.cat([p.shard(values) for p in plans]))
+
+        def reduce_scatter(packed, group, sizes):
+            torch.testing.assert_close(
+                packed, torch.cat([p.shard(partials[rank]) for p in plans])
+            )
+            assert sizes == [plan.padded_rows] * len(group)
+            return sum(plan.shard(partial) for partial in partials)
+
+        monkeypatch.setattr(implementation, "all_gather_single", gather)
+        monkeypatch.setattr(implementation, "token_reduce_scatter", reduce_scatter)
+        torch.testing.assert_close(plan.gather(plan.shard(values), group), values)
+        torch.testing.assert_close(
+            plan.reduce_scatter(partials[rank], group), plan.shard(sum(partials))
+        )
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

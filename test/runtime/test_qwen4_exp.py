@@ -2292,7 +2292,10 @@ def test_qwen4_exp_ple_in_forward_checkpoint_matches_a_forward_ending_there() ->
     assert not torch.equal(conv[1], conv[3]), "the live block holds the chunk end"
 
 
-def test_qwen4_exp_cache_recipe_adds_ple_and_qsa_groups() -> None:
+@pytest.mark.parametrize("interleaved_cp", [False, True])
+def test_qwen4_exp_cache_recipe_adds_ple_and_qsa_groups(interleaved_cp) -> None:
+    compressed_rows = 16 if interleaved_cp else 64
+    kv_dtype = torch.float8_e4m3fn if interleaved_cp else torch.bfloat16
     text_config = SimpleNamespace(
         model_type="qwen4_exp_text",
         mamba2_cache_params=(
@@ -2335,7 +2338,7 @@ def test_qwen4_exp_cache_recipe_adds_ple_and_qsa_groups() -> None:
     attn_config = AttnConfig(
         device="cpu",
         dtype=torch.bfloat16,
-        kv_cache_dtype=torch.bfloat16,
+        kv_cache_dtype=kv_dtype,
         kv_cache_mxfp8=False,
         context_len=1024,
         max_bs=2,
@@ -2352,6 +2355,7 @@ def test_qwen4_exp_cache_recipe_adds_ple_and_qsa_groups() -> None:
         mamba_ssm_dtype="float32",
         enable_qsa_prefill_bf16_scratch=False,
         qwen4_exp_flat_kv=False,
+        qwen4_exp_interleaved_cp=interleaved_cp,
     )
 
     setup = prepare_cache_setup(
@@ -2374,7 +2378,7 @@ def test_qwen4_exp_cache_recipe_adds_ple_and_qsa_groups() -> None:
     assert fields[context_field].shape == (2,)
     assert fields[qwen4_exp_ple_conv_field(0)].shape == (16, 9)
     assert fields[qsa_raw_key_field(1)].shape == (4, 1, 8)
-    assert fields[qsa_compressed_field(1)].shape == (64, 1, 8)
+    assert fields[qsa_compressed_field(1)].shape == (compressed_rows, 1, 8)
     assert fields[qsa_rope_position_field(1)].shape == (3,)
     assert (
         fields[qsa_raw_key_field(1)].plane_id
@@ -2388,16 +2392,16 @@ def test_qwen4_exp_cache_recipe_adds_ple_and_qsa_groups() -> None:
         fields[qsa_rope_position_field(1)].group_id == QWEN4_EXP_QSA_RECENT_CACHE_GROUP
     )
     assert groups[QWEN4_EXP_QSA_CACHE_GROUP].attn_kind == "full_history"
-    assert groups[QWEN4_EXP_QSA_CACHE_GROUP].rows_per_page == 64
+    assert groups[QWEN4_EXP_QSA_CACHE_GROUP].rows_per_page == compressed_rows
     assert groups[QWEN4_EXP_QSA_CACHE_GROUP].entry_stride_tokens == 4
-    assert groups[QWEN4_EXP_QSA_CACHE_GROUP].block_granularity == 256
+    assert groups[QWEN4_EXP_QSA_CACHE_GROUP].block_granularity == compressed_rows * 4
     assert groups[QWEN4_EXP_QSA_RECENT_CACHE_GROUP].attn_kind != "state"
     assert groups[QWEN4_EXP_QSA_RECENT_CACHE_GROUP].attn_kind == "sliding_window"
     assert groups[QWEN4_EXP_QSA_RECENT_CACHE_GROUP].sliding_window_tokens == 4
     assert groups[QWEN4_EXP_QSA_RECENT_CACHE_GROUP].rows_per_page == 64
     assert groups[QWEN4_EXP_QSA_RECENT_CACHE_GROUP].entry_stride_tokens == 1
     assert groups[QWEN4_EXP_QSA_RECENT_CACHE_GROUP].block_granularity == 64
-    assert setup.spec.memory_plan.prefix_granularity == 256
+    assert setup.spec.memory_plan.prefix_granularity == compressed_rows * 4
     # A State group's blocks are its two state slots and span no tokens.
     assert all(
         setup.spec.memory_plan.prefix_granularity % group.block_granularity == 0
@@ -2413,7 +2417,7 @@ def test_qwen4_exp_cache_recipe_adds_ple_and_qsa_groups() -> None:
     assert selected == frozenset(fields)
     assert context_field in consumers[0]
     assert fields[qsa_raw_key_field(1)].dtype == "bfloat16"
-    assert fields[qsa_compressed_field(1)].dtype == "bfloat16"
+    assert fields[qsa_compressed_field(1)].dtype == str(kv_dtype).removeprefix("torch.")
     assert fields[qsa_rope_position_field(1)].dtype == "int64"
 
     def group_pages(max_tokens: int) -> dict[str, int]:
@@ -2522,6 +2526,7 @@ def _fp8_kv_qwen4_exp_cache_setup(*, with_ple: bool):
         mapping=Mapping(rank=0, world_size=1),
         enable_qsa_prefill_bf16_scratch=False,
         qwen4_exp_flat_kv=False,
+        qwen4_exp_interleaved_cp=False,
     )
     return prepare_cache_setup(
         family="qwen4_exp",

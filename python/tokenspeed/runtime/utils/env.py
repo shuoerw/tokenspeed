@@ -62,6 +62,7 @@ global_server_args_dict: dict = {
     "numerics": ServerArgs.numerics,
     "enable_draft_forward_batch_invariant": ServerArgs.enable_draft_forward_batch_invariant,
     "prefill_collective_payload": ServerArgs.prefill_collective_payload,
+    "qwen4_exp_interleaved_cp": ServerArgs.qwen4_exp_interleaved_cp,
     "owned_attention_output": ServerArgs.owned_attention_output,
     "dense_fp8_small_m": ServerArgs.dense_fp8_small_m,
     "speculative_rejection_sample_method": (
@@ -151,6 +152,7 @@ def global_server_args_dict_update(server_args: ServerArgs):
             "numerics": server_args.numerics,
             "enable_draft_forward_batch_invariant": server_args.enable_draft_forward_batch_invariant,
             "prefill_collective_payload": server_args.prefill_collective_payload,
+            "qwen4_exp_interleaved_cp": server_args.qwen4_exp_interleaved_cp,
             "owned_attention_output": server_args.owned_attention_output,
             "dense_fp8_small_m": server_args.dense_fp8_small_m,
             "speculative_rejection_sample_method": (

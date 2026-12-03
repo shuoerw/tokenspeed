@@ -260,7 +260,10 @@ class Qwen3_5MoeSparseMoeBlock(nn.Module):
                     "Qwen3.5 MegaMoE requires trivial expert placement without "
                     "EPLB or redundant experts"
                 )
-            if mapping.attn.tp_size == mapping.moe.tp_ep_size:
+            if (
+                mapping.attn.tp_size == mapping.moe.tp_ep_size
+                and not global_server_args_dict["qwen4_exp_interleaved_cp"]
+            ):
                 raise ValueError(
                     "Qwen3.5 MegaMoE requires scattered MoE rows: attention TP must "
                     "differ from MoE TP*EP; TP8/EP8 is unsupported. Use DP4/TP2/EP8 "

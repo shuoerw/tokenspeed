@@ -972,6 +972,8 @@ class ModelConfig:
             # the field on it from its target.
             self.hf_text_config.decode_monokernel = True
         is_qwen4_exp_model = is_qwen4_exp(self.hf_config)
+        if server_args.qwen4_exp_interleaved_cp and not is_qwen4_exp_model:
+            raise ValueError("Interleaved Qwen CP requires a Qwen4-Exp checkpoint")
         enable_ple_hot_cache = server_args.enable_ple_hot_cache and not is_draft_worker
         if enable_ple_hot_cache and (
             not is_qwen4_exp_model or not self.hf_text_config.ple_layer_ids

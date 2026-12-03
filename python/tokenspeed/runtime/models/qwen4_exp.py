@@ -30,6 +30,8 @@ from pathlib import Path
 
 import torch
 from safetensors import safe_open
+from tokenspeed_kernel.ops.activation.triton import sigmoid_mul
+from tokenspeed_kernel.ops.attention.qsa import qsa_sparse_attention
 from torch import nn
 
 from tokenspeed.runtime.configs.qwen4_exp_config import (
@@ -44,6 +46,7 @@ from tokenspeed.runtime.execution.breakable_cuda_graph import (
 )
 from tokenspeed.runtime.execution.context import ForwardContext
 from tokenspeed.runtime.layers.attention.linear.layernorm_gated import rmsnorm_fn
+from tokenspeed.runtime.layers.attention.query_partition import InterleavedQueryPlan
 from tokenspeed.runtime.layers.hyperconnection import (
     GatedResidualSimple,
     HyperConnectionConfig,
@@ -85,6 +88,7 @@ from tokenspeed.runtime.models.qwen4_exp_monokernel import (
 from tokenspeed.runtime.moe.expert_location import ModelConfigForExpertLocation
 from tokenspeed.runtime.utils import add_prefix
 from tokenspeed.runtime.utils.cuda_stream import StreamFork
+from tokenspeed.runtime.utils.env import global_server_args_dict
 
 logger = logging.getLogger(__name__)
 
@@ -202,9 +206,12 @@ class _Qwen4ExpDecoderMixin:
         residuals,
         input_ids: torch.Tensor,
         ctx: ForwardContext,
+        cp: InterleavedQueryPlan | None = None,
     ):
         if residuals is not None:
-            if self.ple is None and not self.comm_manager.needs_pre_attn_all_gather():
+            if self.ple is None and (
+                cp is not None or not self.comm_manager.needs_pre_attn_all_gather()
+            ):
                 hidden_states, normalized = self.attn_hyper_connection.combine_norm(
                     hidden_states, residuals
                 )
@@ -220,10 +227,17 @@ class _Qwen4ExpDecoderMixin:
                 f"Qwen4-Exp expected hidden width {self.hidden_size} or "
                 f"{expected}, got {hidden_states.shape[-1]}"
             )
-        hidden_states = self.comm_manager.pre_attn_comm(hidden_states, ctx)
+        if cp is None:
+            hidden_states = self.comm_manager.pre_attn_comm(hidden_states, ctx)
         if self.ple is not None:
-            # The PLE layer folds this residual add into its conv epilogue.
-            hidden_states = self.ple(hidden_states, input_ids, ctx)
+            # The n-gram lookup and short convolution use chronological rows.
+            full = (
+                hidden_states
+                if cp is None
+                else cp.gather(hidden_states, self.mapping.attn.tp_group)
+            )
+            full = self.ple(full, input_ids, ctx)
+            hidden_states = full if cp is None else cp.shard(full)
         return self.attn_hyper_connection.mix(hidden_states, normalized=None)
 
     def _finish_attention(
@@ -231,8 +245,9 @@ class _Qwen4ExpDecoderMixin:
         attention_output: torch.Tensor,
         residuals,
         ctx: ForwardContext,
+        cp: InterleavedQueryPlan | None = None,
     ):
-        if not ctx.forward_mode.is_idle():
+        if cp is None and not ctx.forward_mode.is_idle():
             residual = residuals[0]
             if self.comm_manager.needs_pre_attn_all_gather():
                 # mix() ran on the gathered rows, but post_attn_comm expects
@@ -249,7 +264,19 @@ class _Qwen4ExpDecoderMixin:
         )
         return self.mlp_hyper_connection.mix(combined, normalized=normalized)
 
-    def _run_mlp(self, mixed: torch.Tensor, residuals, ctx: ForwardContext):
+    def _run_mlp(
+        self,
+        mixed: torch.Tensor,
+        residuals,
+        ctx: ForwardContext,
+        cp: InterleavedQueryPlan | None = None,
+    ):
+        if cp is not None:
+            if self.is_moe:
+                output = self.mlp(mixed, cp.padded_rows * cp.size, cp.padded_rows, ctx)
+            else:
+                output = self.mlp(mixed)
+            return output, residuals
         num_global_tokens, max_tokens_per_gpu = self.comm_manager.get_num_tokens(ctx)
         if self.is_moe:
             deferred_reduce = (
@@ -330,15 +357,23 @@ class Qwen4ExpLinearDecoderLayer(_Qwen4ExpDecoderMixin, Qwen3_5LinearDecoderLaye
         input_ids: torch.Tensor,
         **kwargs,
     ):
-        del kwargs
+        cp = kwargs.get("cp")
         mixed, residuals = self._prepare_attention(
-            hidden_states, residual, input_ids, ctx
+            hidden_states, residual, input_ids, ctx, cp
         )
-        attention_output = (
-            mixed if ctx.forward_mode.is_idle() else self.linear_attn(mixed, None, ctx)
-        )
-        mixed, residuals = self._finish_attention(attention_output, residuals, ctx)
-        return self._run_mlp(mixed, residuals, ctx)
+        if cp is not None:
+            partial = self.linear_attn(
+                cp.gather(mixed, self.mapping.attn.tp_group), None, ctx
+            )
+            attention_output = cp.reduce_scatter(partial, self.mapping.attn.tp_group)
+        else:
+            attention_output = (
+                mixed
+                if ctx.forward_mode.is_idle()
+                else self.linear_attn(mixed, None, ctx)
+            )
+        mixed, residuals = self._finish_attention(attention_output, residuals, ctx, cp)
+        return self._run_mlp(mixed, residuals, ctx, cp)
 
 
 class Qwen4ExpAttentionDecoderLayer(
@@ -361,7 +396,14 @@ class Qwen4ExpAttentionDecoderLayer(
         self.config = config
         self.enable_fp8_attn_proj = enable_fp8_attn_proj
         self.mapping = mapping
-        self._init_attention(config, mapping, layer_id, quant_config, prefix)
+        self._init_attention(
+            config,
+            mapping,
+            layer_id,
+            quant_config,
+            prefix,
+            replicate_heads=global_server_args_dict["qwen4_exp_interleaved_cp"],
+        )
         self.is_moe = _qwen4_exp_uses_sparse_moe(config)
         self.mlp = build_qwen3_5_mlp(
             config,
@@ -396,6 +438,54 @@ class Qwen4ExpAttentionDecoderLayer(
                 rotary_emb=self.rotary_emb,
             )
         self._init_qwen4_exp_extensions(config, mapping, layer_id, quant_config, prefix)
+
+    def _interleaved_attention(
+        self,
+        positions: torch.Tensor,
+        mixed: torch.Tensor,
+        ctx: ForwardContext,
+        cp: InterleavedQueryPlan,
+    ) -> torch.Tensor:
+        # Project the owned rows. Each rank stores the chronological K/V and index
+        # keys, but scores and attends only its interleaved queries.
+        raw_q, raw_k = self.indexer._project_qk_raw(mixed)
+        slots = self.indexer.forward_projected(
+            cp.gather(raw_q, self.mapping.attn.tp_group),
+            cp.gather(raw_k, self.mapping.attn.tp_group),
+            positions,
+            ctx,
+            row_shard=cp,
+        )
+        q, k, v, gate = self._project_qkv(mixed)
+        full = self.attn.prologue(
+            cp.gather(q, self.mapping.attn.tp_group),
+            cp.gather(k, self.mapping.attn.tp_group),
+            cp.gather(v, self.mapping.attn.tp_group),
+            positions,
+            ctx,
+        ).q
+        query = cp.shard(full).reshape(cp.padded_rows, self.num_heads, self.head_dim)
+        k_cache, v_cache = ctx.token_to_kv_pool.get_kv_buffer(self.layer_id)
+        scale = 1.0 if k_cache.dtype == torch.float8_e4m3fn else None
+        output = qsa_sparse_attention(
+            query,
+            k_cache,
+            v_cache,
+            slots,
+            scale=self.scaling,
+            max_seqlen_q=None,
+            metadata_capacity_rows=cp.padded_rows,
+            k_scale=scale,
+            v_scale=scale,
+            override=None,
+            solution=None,
+            sparse_metadata=None,
+        ).reshape(cp.padded_rows, -1)
+        if self._should_fuse_output_quant(gate):
+            return self._project_output(output, gate)
+        if gate is not None:
+            sigmoid_mul(output, gate)
+        return self._project_output(output, None)
 
     def _can_overlap_qsa(
         self, hidden_states: torch.Tensor, ctx: ForwardContext
@@ -474,17 +564,20 @@ class Qwen4ExpAttentionDecoderLayer(
         input_ids: torch.Tensor,
         **kwargs,
     ):
-        del kwargs
+        cp = kwargs.get("cp")
         mixed, residuals = self._prepare_attention(
-            hidden_states, residual, input_ids, ctx
+            hidden_states, residual, input_ids, ctx, cp
         )
-        attention_output = (
-            mixed
-            if ctx.forward_mode.is_idle()
-            else self.self_attention(positions, mixed, ctx)
-        )
-        mixed, residuals = self._finish_attention(attention_output, residuals, ctx)
-        return self._run_mlp(mixed, residuals, ctx)
+        if cp is not None:
+            attention_output = self._interleaved_attention(positions, mixed, ctx, cp)
+        else:
+            attention_output = (
+                mixed
+                if ctx.forward_mode.is_idle()
+                else self.self_attention(positions, mixed, ctx)
+            )
+        mixed, residuals = self._finish_attention(attention_output, residuals, ctx, cp)
+        return self._run_mlp(mixed, residuals, ctx, cp)
 
 
 class Qwen4ExpMonokernelLinearDecoderLayer(
@@ -538,6 +631,16 @@ class Qwen4ExpModel(Qwen3_5ForCausalLM):
             enable_fp8_attn_proj=enable_fp8_attn_proj,
         )
         self.norm = None
+        if global_server_args_dict["qwen4_exp_interleaved_cp"]:
+            if getattr(config, "indexer_n_heads", None) is None:
+                raise ValueError("Interleaved Qwen CP requires the QSA indexer")
+            logger.info(
+                "Qwen4-Exp interleaved context parallelism: size=%d rank=%d, replicated QSA heads, GDN head TP=%d, expert EP=%d",
+                mapping.attn.tp_size,
+                mapping.attn.tp_rank,
+                mapping.attn.tp_size,
+                mapping.moe.ep_size,
+            )
         hc_config = HyperConnectionConfig(
             hc_count=int(config.hc_count),
             hidden_size=int(config.hidden_size),
@@ -580,6 +683,12 @@ class Qwen4ExpModel(Qwen3_5ForCausalLM):
             self.embed_tokens(input_ids) if input_embeds is None else input_embeds
         )
         rows = hidden_states.shape[0]
+        cp = None
+        if global_server_args_dict["qwen4_exp_interleaved_cp"] and rows:
+            cp = InterleavedQueryPlan(
+                rows, self.mapping.attn.tp_rank, self.mapping.attn.tp_size
+            )
+            hidden_states = cp.shard(hidden_states)
         if self.monokernel_state is not None:
             self.monokernel_state.start_step()
         if self.layers and self.layers[0].prefetches_ple(rows, ctx):
@@ -596,6 +705,7 @@ class Qwen4ExpModel(Qwen3_5ForCausalLM):
                 residual=residual,
                 ctx=ctx,
                 input_ids=input_ids,
+                cp=cp,
             )
             if (
                 input_deepstack_embeds is not None
@@ -611,14 +721,18 @@ class Qwen4ExpModel(Qwen3_5ForCausalLM):
                 deepstack = input_deepstack_embeds[
                     :, start : start + self.hidden_size
                 ].repeat(1, self.config.hc_count)
-                hidden_states.add_(deepstack)
+                hidden_states.add_(deepstack if cp is None else cp.shard(deepstack))
 
         if self.monokernel_state is not None:
             lm_head_input = self.monokernel_state.finish_step()
             if lm_head_input is not None:
                 # The last layer's launch also ran the final mixer.
                 return lm_head_input, [hidden_states]
-        if self.layers and self.layers[-1].comm_manager.needs_final_all_gather():
+        if (
+            cp is None
+            and self.layers
+            and self.layers[-1].comm_manager.needs_final_all_gather()
+        ):
             if residual is not None:
                 hidden_states = self.layers[-1].mlp_hyper_connection.combine(
                     hidden_states, residual
@@ -635,6 +749,10 @@ class Qwen4ExpModel(Qwen3_5ForCausalLM):
         hidden_states, residuals = self.hyper_connection_mixer.mix(
             hidden_states, normalized=normalized
         )
+        if cp is not None:
+            return cp.gather(hidden_states, self.mapping.attn.tp_group), [
+                cp.gather(residuals[0], self.mapping.attn.tp_group)
+            ]
         return hidden_states, [residuals[0]]
 
 

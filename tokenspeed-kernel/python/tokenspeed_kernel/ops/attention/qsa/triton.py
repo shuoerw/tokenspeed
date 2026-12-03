@@ -1354,8 +1354,7 @@ def qwen4_exp_qsa_commit_verify_layers(
         )
     if not staged_k.is_contiguous():
         raise ValueError(
-            "QSA staged keys must be contiguous so one layer stride addresses "
-            "every row"
+            "QSA staged keys must be contiguous so one layer stride addresses every row"
         )
     if rows > staged_k.shape[1] * verify_width:
         raise ValueError(
@@ -1548,7 +1547,11 @@ def _qwen4_exp_qsa_stream_block_topk_kernel(
                 other=0.0,
             )
             scores = tl.dot(
-                q, keys, acc=scores, out_dtype=tl.float32, input_precision="ieee"
+                q,
+                keys.to(q.dtype),
+                acc=scores,
+                out_dtype=tl.float32,
+                input_precision="ieee",
             )
         scores = tl.sum(
             tl.reshape(
@@ -1664,7 +1667,7 @@ def _qwen4_exp_qsa_score_blocks_kernel(
                     mask=valid[None, :] & dim_mask[:, None],
                     other=0.0,
                 )
-                scores = tl.dot(q, keys, out_dtype=tl.float32)
+                scores = tl.dot(q, keys.to(q.dtype), out_dtype=tl.float32)
                 scores = tl.maximum(scores, 0.0)
                 scores = tl.sum(
                     tl.reshape(
@@ -1914,6 +1917,12 @@ def triton_qsa_block_topk_select(
     )
 
 
+_INDEX_SCORE_DTYPES = (
+    (torch.bfloat16, torch.bfloat16),
+    (torch.float16, torch.float16),
+    (torch.float32, torch.float32),
+    (torch.bfloat16, torch.float8_e4m3fn),
+)
 _FP32_SCORES = format_signature(logits=dense_tensor_format(torch.float32))
 
 register_kernel(
@@ -1926,9 +1935,9 @@ register_kernel(
         {
             format_signature(
                 query=dense_tensor_format(dtype),
-                key_cache=dense_tensor_format(dtype),
+                key_cache=dense_tensor_format(key_dtype),
             )
-            for dtype in (torch.bfloat16, torch.float16, torch.float32)
+            for dtype, key_dtype in _INDEX_SCORE_DTYPES
         }
     ),
     priority=Priority.PORTABLE,
@@ -1945,9 +1954,9 @@ register_kernel(
         {
             format_signature(
                 query=dense_tensor_format(dtype),
-                key_cache=dense_tensor_format(dtype),
+                key_cache=dense_tensor_format(key_dtype),
             )
-            for dtype in (torch.bfloat16, torch.float16, torch.float32)
+            for dtype, key_dtype in _INDEX_SCORE_DTYPES
         }
     ),
     priority=Priority.PORTABLE,

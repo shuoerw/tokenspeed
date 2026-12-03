@@ -35,12 +35,13 @@ from typing_extensions import override
 from tokenspeed.runtime.distributed.pp_stage import pp_target_cache_windows
 from tokenspeed.runtime.layers.attention.configs.base import SoftmaxAttnConfig
 from tokenspeed.runtime.layers.attention.kv_cache.qwen4_exp import (
+    QWEN4_EXP_CP_PAGE_TOKENS,
     QWEN4_EXP_PLE_CACHE_GROUP,
     QWEN4_EXP_QSA_CACHE_GROUP,
-    QWEN4_EXP_QSA_COMPRESSED_ROWS_PER_PAGE,
     QWEN4_EXP_QSA_RECENT_CACHE_GROUP,
     QWEN4_EXP_QSA_RECENT_ROWS_PER_PAGE,
     qsa_compressed_field,
+    qsa_compressed_rows_per_page,
     qsa_raw_key_field,
     qsa_rope_position_field,
     qwen4_exp_ple_context_field,
@@ -99,14 +100,24 @@ class Qwen4ExpRecipe(QwenGDNRecipe):
         return self.draft_model_config.hf_text_config
 
     @property
+    def _compressed_rows_per_page(self) -> int:
+        return qsa_compressed_rows_per_page(
+            self._qsa_compress_ratio, self.server_args.qwen4_exp_interleaved_cp
+        )
+
+    @property
     @override
     def prefix_granularity(self) -> int:
         """Return an identity grain compatible with every QSA logical page."""
-        prefix_granularity = super().prefix_granularity
+        prefix_granularity = (
+            QWEN4_EXP_CP_PAGE_TOKENS
+            if self.server_args.qwen4_exp_interleaved_cp
+            else super().prefix_granularity
+        )
         if self._qsa_configs:
             prefix_granularity = math.lcm(
                 prefix_granularity,
-                QWEN4_EXP_QSA_COMPRESSED_ROWS_PER_PAGE * self._qsa_compress_ratio,
+                self._compressed_rows_per_page * self._qsa_compress_ratio,
             )
         return prefix_granularity
 
@@ -415,8 +426,13 @@ class Qwen4ExpRecipe(QwenGDNRecipe):
                 CacheFieldSpec(
                     qsa_compressed_field(layer_id),
                     f"unit.{2 * unit}",
-                    (QWEN4_EXP_QSA_COMPRESSED_ROWS_PER_PAGE, 1, index_dim),
-                    cache_dtype_name(torch.bfloat16),
+                    (self._compressed_rows_per_page, 1, index_dim),
+                    cache_dtype_name(
+                        torch.float8_e4m3fn
+                        if self.server_args.qwen4_exp_interleaved_cp
+                        and self.attn_config.kv_cache_dtype == torch.float8_e4m3fn
+                        else torch.bfloat16
+                    ),
                 )
             )
         return tuple(compressed_fields), tuple(recent_fields)
@@ -547,7 +563,7 @@ class Qwen4ExpRecipe(QwenGDNRecipe):
             qsa_spec = CacheGroupSpec(
                 group_id=QWEN4_EXP_QSA_CACHE_GROUP,
                 attn_kind="full_history",
-                rows_per_page=QWEN4_EXP_QSA_COMPRESSED_ROWS_PER_PAGE,
+                rows_per_page=self._compressed_rows_per_page,
                 entry_stride_tokens=self._qsa_compress_ratio,
                 sliding_window_tokens=None,
                 replayable=False,
@@ -557,7 +573,7 @@ class Qwen4ExpRecipe(QwenGDNRecipe):
                 if not (
                     field.shape[0] * self._qsa_compress_ratio
                     == qsa_spec.block_granularity
-                    == QWEN4_EXP_QSA_COMPRESSED_ROWS_PER_PAGE * self._qsa_compress_ratio
+                    == self._compressed_rows_per_page * self._qsa_compress_ratio
                 ):
                     raise ValueError(
                         f"Qwen4-Exp QSA compressed field {field.field_id!r}: "
