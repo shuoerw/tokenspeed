@@ -111,7 +111,7 @@ def test_interleaved_single_rank_preserves_head_partials():
     plan = InterleavedQueryPlan(total_rows=5, rank=0, size=1)
     values = torch.arange(15).reshape(5, 3)
     torch.testing.assert_close(plan.gather(plan.shard(values), (0,)), values)
-    torch.testing.assert_close(plan.reduce_scatter(values, (0,)), values)
+    torch.testing.assert_close(plan.sum_and_shard(values, (0,)), values)
 
 
 @pytest.mark.parametrize("total", [1, 3, 4, 9, 16])
@@ -126,18 +126,15 @@ def test_interleaved_collectives_preserve_chronology_and_sum_heads(total, monkey
             torch.testing.assert_close(local, plan.shard(values))
             output.copy_(torch.cat([p.shard(values) for p in plans]))
 
-        def reduce_scatter(packed, group, sizes):
-            torch.testing.assert_close(
-                packed, torch.cat([p.shard(partials[rank]) for p in plans])
-            )
-            assert sizes == [plan.padded_rows] * len(group)
-            return sum(plan.shard(partial) for partial in partials)
+        def reduce(partial, group):
+            torch.testing.assert_close(partial, partials[rank])
+            return sum(partials)
 
         monkeypatch.setattr(implementation, "all_gather_single", gather)
-        monkeypatch.setattr(implementation, "token_reduce_scatter", reduce_scatter)
+        monkeypatch.setattr(implementation, "all_reduce", reduce)
         torch.testing.assert_close(plan.gather(plan.shard(values), group), values)
         torch.testing.assert_close(
-            plan.reduce_scatter(partials[rank], group), plan.shard(sum(partials))
+            plan.sum_and_shard(partials[rank], group), plan.shard(sum(partials))
         )
 
 

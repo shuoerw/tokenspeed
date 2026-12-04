@@ -27,7 +27,7 @@ import torch
 from tokenspeed.runtime.distributed.comm_backend import Group
 from tokenspeed.runtime.distributed.comm_ops import (
     all_gather_single,
-    token_reduce_scatter,
+    all_reduce,
 )
 
 
@@ -84,28 +84,19 @@ class InterleavedQueryPlan:
             .contiguous()
         )
 
-    def reduce_scatter(self, partial: torch.Tensor, group: Group) -> torch.Tensor:
-        """Sum head-sharded GDN outputs and restore interleaved token ownership."""
+    def sum_and_shard(self, partial: torch.Tensor, group: Group) -> torch.Tensor:
+        """Sum chronological GDN head partials before selecting this rank's rows."""
         if (
             len(group) != self.size
             or partial.ndim != 2
             or partial.shape[0] != self.total_rows
         ):
             raise ValueError(
-                "Interleaved reduce-scatter requires one partial row per global token"
+                "Interleaved GDN requires one partial row per global token"
             )
         if not self.total_rows or self.size == 1:
             return partial
-        padding = self.padded_rows * self.size - self.total_rows
-        if padding:
-            partial = torch.cat((partial, partial[-1:].expand(padding, -1)))
-        packed = (
-            partial.reshape(self.padded_rows, self.size, -1)
-            .transpose(0, 1)
-            .reshape_as(partial)
-            .contiguous()
-        )
-        return token_reduce_scatter(packed, group, [self.padded_rows] * self.size)
+        return self.shard(all_reduce(partial.contiguous(), group))
 
     def local_bounds(self, start: int, stop: int) -> tuple[int, int]:
         """Map a global request span to its contiguous local query interval."""

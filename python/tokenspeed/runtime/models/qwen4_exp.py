@@ -365,7 +365,7 @@ class Qwen4ExpLinearDecoderLayer(_Qwen4ExpDecoderMixin, Qwen3_5LinearDecoderLaye
             partial = self.linear_attn(
                 cp.gather(mixed, self.mapping.attn.tp_group), None, ctx
             )
-            attention_output = cp.reduce_scatter(partial, self.mapping.attn.tp_group)
+            attention_output = cp.sum_and_shard(partial, self.mapping.attn.tp_group)
         else:
             attention_output = (
                 mixed
