@@ -45,6 +45,7 @@ from tokenspeed_kernel.thirdparty.deepgemm import (
     fp8_weight_scales,
     grouped_fp8_mm,
     grouped_fp8_weight_scales,
+    ppu_fp8_channel_mm,
     prepare_block_fp8_weight,
 )
 
@@ -269,6 +270,62 @@ def prepare_deepgemm_fp8_weight(
     if platform.is_hopper:
         return weight, scales
     return prepare_block_fp8_weight(weight, scales)
+
+
+if Platform.get().vendor == "ppu" and has_optional_package(
+    "deep_gemm", "deep_gemm.deep_gemm_tuner"
+):
+
+    @register_kernel(
+        "gemm",
+        "mm",
+        name="ppu_deepgemm_mm_fp8_channel",
+        solution="deepgemm",
+        capability=CapabilityRequirement(
+            vendors=frozenset({"ppu"}), min_arch_version=ArchVersion(8, 9)
+        ),
+        signatures=format_signatures(
+            ("a", "b"),
+            "scaled-fp8",
+            {torch.float8_e4m3fn},
+            scale=ScaleFormat(storage_dtype=torch.float32, granularity="channel"),
+        ),
+        traits={
+            "n_align": frozenset({64}),
+            "k_align": frozenset({128}),
+            "a_contiguous": frozenset({True}),
+            "a_scales_contiguous": frozenset({True}),
+            "a_scales_per_row": frozenset({True}),
+            "b_layout": frozenset({"KN"}),
+            "b_scales_contiguous": frozenset({True}),
+            "b_scales_per_channel": frozenset({True}),
+            "b_t_contiguous": frozenset({True}),
+            "has_alpha": frozenset({False}),
+            "operands_aligned_16": frozenset({True}),
+            "out_aligned_16": frozenset({True}),
+            "out_contiguous": frozenset({True}),
+            "out_dtype": frozenset({torch.bfloat16}),
+            "scales_aligned_16": frozenset({True}),
+        },
+        priority=Priority.PERFORMANT + 3,
+    )
+    def ppu_deepgemm_mm_fp8_channel(
+        A: torch.Tensor,
+        B: torch.Tensor,
+        A_scales: torch.Tensor,
+        B_scales: torch.Tensor,
+        out_dtype: torch.dtype,
+        *,
+        alpha: torch.Tensor | None = None,
+        block_size: list[int] | None = None,
+        out: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """PPU FP8 NT GEMM with one scale per activation row and weight row."""
+        if out is None:
+            out = A.new_empty((A.shape[0], B.shape[1]), dtype=out_dtype)
+        if A.shape[0]:
+            ppu_fp8_channel_mm(A, B.T, A_scales, B_scales, out)
+        return out
 
 
 _BLOCK_FP8_TRAITS = {

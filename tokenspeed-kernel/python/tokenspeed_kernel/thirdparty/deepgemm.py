@@ -23,6 +23,28 @@ from __future__ import annotations
 import torch
 
 
+def ppu_fp8_channel_mm(
+    a: torch.Tensor,
+    weight: torch.Tensor,
+    a_scales: torch.Tensor,
+    weight_scales: torch.Tensor,
+    out: torch.Tensor,
+) -> None:
+    """Write a row-scaled FP8 NT product to a BF16 output on PPU."""
+    import deep_gemm
+    from deep_gemm.deep_gemm_tuner import get_deep_gemm_luts
+
+    m, k = a.shape
+    n = weight.shape[0]
+    configs = get_deep_gemm_luts(m, n, k, 1, dtype="fp8")
+    deep_gemm.fp8_gemm_nt(
+        (a, a_scales.view(m, 1)),
+        (weight, weight_scales.view(n, 1)),
+        out,
+        configs=configs,
+    )
+
+
 def prepare_block_fp8_weight(
     weight: torch.Tensor, scales: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:

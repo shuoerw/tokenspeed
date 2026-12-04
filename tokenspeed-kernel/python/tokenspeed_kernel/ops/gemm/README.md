@@ -311,6 +311,12 @@ commit the file with the tool above to fix them.
 
 ## Per-token/per-channel FP8
 
+On PPU (SM89+), eligible E4M3 linears select DeepGEMM automatically. The
+kernel takes contiguous row-major activation and weight storage, FP32
+per-token and per-output-channel scales, and a contiguous BF16 output.
+It uses the configuration lookup shipped with PPU DeepGEMM. Unsupported
+layouts or output types follow the existing dispatcher.
+
 Per-channel FP8 projections use FP8 E4M3 weights with FP32 scales per output
 channel and dynamically quantize activations per token. This scale format is
 distinct from block scaling. Native FP8 matrix arithmetic uses FP32
