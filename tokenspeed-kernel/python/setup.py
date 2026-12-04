@@ -1151,6 +1151,7 @@ setup(
     install_requires=_selected_install_requires(),
     packages=find_packages(),
     package_data={
+        "tokenspeed_kernel.ops.attention.qsa": ["_cuda/*.cu"],
         "tokenspeed_kernel.ops.communication": [
             "_cuda/*.cu",
             "_cuda/*.cuh",
